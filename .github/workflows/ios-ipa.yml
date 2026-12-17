@@ -1,0 +1,46 @@
+name: Build iOS IPA (unsigned)
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-ipa-build]
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Add Firebase iOS config (optional secret)
+        env:
+          GSI_B64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_B64 }}
+        run: |
+          if [ -z "$GSI_B64" ]; then
+            echo "::warning::GOOGLE_SERVICE_INFO_PLIST_B64 secret missing - Firebase will fail at launch on iOS"
+            exit 0
+          fi
+          echo "$GSI_B64" | base64 --decode > ios/Runner/GoogleService-Info.plist
+          BID=$(/usr/libexec/PlistBuddy -c "Print :BUNDLE_ID" ios/Runner/GoogleService-Info.plist)
+          sed -i '' "s/com\.example\.zunoai/$BID/g" ios/Runner.xcodeproj/project.pbxproj
+          sudo gem install xcodeproj --no-document
+          ruby -rxcodeproj -e 'p=Xcodeproj::Project.open("ios/Runner.xcodeproj"); t=p.targets.find{|x|x.name=="Runner"}; r=p.main_group["Runner"].new_file("GoogleService-Info.plist"); t.add_resources([r]); p.save'
+      - name: Patch Info.plist
+        run: |
+          P=ios/Runner/Info.plist
+          B=/usr/libexec/PlistBuddy
+          $B -c "Add :GADApplicationIdentifier string ca-app-pub-3940256099942544~1458002511" $P || true
+          $B -c "Add :NSPhotoLibraryUsageDescription string Choose a photo to create your AI image" $P || true
+          $B -c "Add :NSCameraUsageDescription string Take a photo to create your AI image" $P || true
+      - run: flutter pub get
+      - run: flutter build ios --release --no-codesign
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qr zunoai-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zunoai-unsigned-ipa
+          path: zunoai-unsigned.ipa
